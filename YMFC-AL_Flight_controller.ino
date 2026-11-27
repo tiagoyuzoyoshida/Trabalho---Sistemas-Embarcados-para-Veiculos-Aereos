@@ -60,10 +60,9 @@ unsigned long timer_1, timer_2, timer_3, timer_4, current_time;
 unsigned long loop_timer;
 double gyro_pitch, gyro_roll, gyro_yaw;
 double gyro_axis_cal[4];
-float pid_error_temp;
-float pid_i_mem_roll, pid_roll_setpoint, gyro_roll_input, pid_output_roll, pid_last_roll_d_error;
-float pid_i_mem_pitch, pid_pitch_setpoint, gyro_pitch_input, pid_output_pitch, pid_last_pitch_d_error;
-float pid_i_mem_yaw, pid_yaw_setpoint, gyro_yaw_input, pid_output_yaw, pid_last_yaw_d_error;
+float pid_i_mem_roll, pid_roll_setpoint, gyro_roll_input, pid_output_roll, pid_last_roll_d_input;
+float pid_i_mem_pitch, pid_pitch_setpoint, gyro_pitch_input, pid_output_pitch, pid_last_pitch_d_input;
+float pid_i_mem_yaw, pid_yaw_setpoint, gyro_yaw_input, pid_output_yaw, pid_last_yaw_d_input;
 float angle_roll_acc, angle_pitch_acc, angle_pitch, angle_roll;
 boolean gyro_angles_set;
 
@@ -216,11 +215,11 @@ void loop(){
 
     //Reset the PID controllers for a bumpless start.
     pid_i_mem_roll = 0;
-    pid_last_roll_d_error = 0;
+    pid_last_roll_d_input = gyro_roll_input;
     pid_i_mem_pitch = 0;
-    pid_last_pitch_d_error = 0;
+    pid_last_pitch_d_input = gyro_pitch_input;
     pid_i_mem_yaw = 0;
-    pid_last_yaw_d_error = 0;
+    pid_last_yaw_d_input = gyro_yaw_input;
   }
   //Stopping the motors: throttle low and yaw right.
   if(start == 2 && receiver_input_channel_3 < 1050 && receiver_input_channel_4 > 1950)start = 0;
@@ -444,42 +443,24 @@ void gyro_signalen(){
 //The PID controllers are explained in part 5 of the YMFC-3D video session:
 //https://youtu.be/JBvnB0279-Q 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+float pid_axis_step(float error, float gyro_input, float *i_mem, float *last_gyro_input,
+                    float p_gain, float i_gain, float d_gain, int max_output){
+  *i_mem += i_gain * error;
+  if(*i_mem > max_output) *i_mem = max_output;
+  else if(*i_mem < -max_output) *i_mem = -max_output;
+
+  float output = p_gain * error + *i_mem + d_gain * (gyro_input - *last_gyro_input);
+  if(output > max_output) output = max_output;
+  else if(output < -max_output) output = -max_output;
+
+  *last_gyro_input = gyro_input;
+  return output;
+}
+
 void calculate_pid(){
-  //Roll calculations
-  pid_error_temp = gyro_roll_input - pid_roll_setpoint;
-  pid_i_mem_roll += pid_i_gain_roll * pid_error_temp;
-  if(pid_i_mem_roll > pid_max_roll)pid_i_mem_roll = pid_max_roll;
-  else if(pid_i_mem_roll < pid_max_roll * -1)pid_i_mem_roll = pid_max_roll * -1;
-
-  pid_output_roll = pid_p_gain_roll * pid_error_temp + pid_i_mem_roll + pid_d_gain_roll * (pid_error_temp - pid_last_roll_d_error);
-  if(pid_output_roll > pid_max_roll)pid_output_roll = pid_max_roll;
-  else if(pid_output_roll < pid_max_roll * -1)pid_output_roll = pid_max_roll * -1;
-
-  pid_last_roll_d_error = pid_error_temp;
-
-  //Pitch calculations
-  pid_error_temp = gyro_pitch_input - pid_pitch_setpoint;
-  pid_i_mem_pitch += pid_i_gain_pitch * pid_error_temp;
-  if(pid_i_mem_pitch > pid_max_pitch)pid_i_mem_pitch = pid_max_pitch;
-  else if(pid_i_mem_pitch < pid_max_pitch * -1)pid_i_mem_pitch = pid_max_pitch * -1;
-
-  pid_output_pitch = pid_p_gain_pitch * pid_error_temp + pid_i_mem_pitch + pid_d_gain_pitch * (pid_error_temp - pid_last_pitch_d_error);
-  if(pid_output_pitch > pid_max_pitch)pid_output_pitch = pid_max_pitch;
-  else if(pid_output_pitch < pid_max_pitch * -1)pid_output_pitch = pid_max_pitch * -1;
-
-  pid_last_pitch_d_error = pid_error_temp;
-
-  //Yaw calculations
-  pid_error_temp = gyro_yaw_input - pid_yaw_setpoint;
-  pid_i_mem_yaw += pid_i_gain_yaw * pid_error_temp;
-  if(pid_i_mem_yaw > pid_max_yaw)pid_i_mem_yaw = pid_max_yaw;
-  else if(pid_i_mem_yaw < pid_max_yaw * -1)pid_i_mem_yaw = pid_max_yaw * -1;
-
-  pid_output_yaw = pid_p_gain_yaw * pid_error_temp + pid_i_mem_yaw + pid_d_gain_yaw * (pid_error_temp - pid_last_yaw_d_error);
-  if(pid_output_yaw > pid_max_yaw)pid_output_yaw = pid_max_yaw;
-  else if(pid_output_yaw < pid_max_yaw * -1)pid_output_yaw = pid_max_yaw * -1;
-
-  pid_last_yaw_d_error = pid_error_temp;
+  pid_output_roll = pid_axis_step(gyro_roll_input - pid_roll_setpoint, gyro_roll_input, &pid_i_mem_roll, &pid_last_roll_d_input, pid_p_gain_roll, pid_i_gain_roll, pid_d_gain_roll, pid_max_roll);
+  pid_output_pitch = pid_axis_step(gyro_pitch_input - pid_pitch_setpoint, gyro_pitch_input, &pid_i_mem_pitch, &pid_last_pitch_d_input, pid_p_gain_pitch, pid_i_gain_pitch, pid_d_gain_pitch, pid_max_pitch);
+  pid_output_yaw = pid_axis_step(gyro_yaw_input - pid_yaw_setpoint, gyro_yaw_input, &pid_i_mem_yaw, &pid_last_yaw_d_input, pid_p_gain_yaw, pid_i_gain_yaw, pid_d_gain_yaw, pid_max_yaw);
 }
 
 //This part converts the actual receiver signals to a standardized 1000 – 1500 – 2000 microsecond value.
