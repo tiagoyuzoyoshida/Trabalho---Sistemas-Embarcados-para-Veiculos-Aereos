@@ -38,6 +38,10 @@ int pid_max_yaw = 400;                     //Maximum output of the PID-controlle
 
 boolean auto_level = true;                 //Auto level on (true) or off (false)
 const uint32_t I2C_TIMEOUT_US = 1000UL;
+const uint32_t RECEIVER_TIMEOUT_US = 100000UL;
+const int ESC_IDLE_US = 1100;
+const int FAILSAFE_MAX_START_THROTTLE_US = 1500;
+const int FAILSAFE_LOOPS_PER_STEP = 10;     //Loops (4 ms each) between 1 us throttle decrements during the failsafe descent.
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //Declaring global variables
@@ -67,6 +71,10 @@ float pid_i_mem_yaw, pid_yaw_setpoint, gyro_yaw_input, pid_output_yaw, pid_last_
 float angle_roll_acc, angle_pitch_acc, angle_pitch, angle_roll;
 boolean gyro_angles_set;
 boolean gyro_fault;
+volatile uint32_t receiver_last_throttle_edge_us;
+boolean receiver_signal_ok;
+boolean failsafe_active;
+int failsafe_throttle_us, failsafe_loops_until_step, commanded_throttle_us;
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //Setup routine
@@ -210,10 +218,15 @@ void loop(){
     digitalWrite(12, HIGH);
   }
 
+  noInterrupts();
+  uint32_t last_throttle_edge_us = receiver_last_throttle_edge_us;
+  interrupts();
+  receiver_signal_ok = !timeout_elapsed(micros(), last_throttle_edge_us, RECEIVER_TIMEOUT_US);
+
   //For starting the motors: throttle low and yaw left (step 1).
-  if(receiver_input_channel_3 < 1050 && receiver_input_channel_4 < 1050 && !gyro_fault)start = 1;
+  if(receiver_input_channel_3 < 1050 && receiver_input_channel_4 < 1050 && !gyro_fault && receiver_signal_ok)start = 1;
   //When yaw stick is back in the center position start the motors (step 2).
-  if(start == 1 && receiver_input_channel_3 < 1050 && receiver_input_channel_4 > 1450 && !gyro_fault){
+  if(start == 1 && receiver_input_channel_3 < 1050 && receiver_input_channel_4 > 1450 && !gyro_fault && receiver_signal_ok){
     start = 2;
 
     angle_pitch = angle_pitch_acc;                                          //Set the gyro pitch angle equal to the accelerometer pitch angle when the quadcopter is started.
@@ -230,6 +243,19 @@ void loop(){
   }
   //Stopping the motors: throttle low and yaw right.
   if(start == 2 && receiver_input_channel_3 < 1050 && receiver_input_channel_4 > 1950)start = 0;
+
+  commanded_throttle_us = receiver_input_channel_3;
+  if(start == 2){
+    boolean failsafe_disarm;
+    commanded_throttle_us = failsafe_step(!receiver_signal_ok, receiver_input_channel_3, &failsafe_disarm);
+    if(failsafe_active){
+      receiver_input_channel_1 = 1500;
+      receiver_input_channel_2 = 1500;
+      receiver_input_channel_4 = 1500;
+    }
+    if(failsafe_disarm) start = 0;
+  }
+  else failsafe_reset();
 
   //The PID set point in degrees per second is determined by the roll receiver input.
   //In the case of deviding by 3 the max roll rate is aprox 164 degrees per second ( (500-8)/3 = 164d/s ).
@@ -272,7 +298,7 @@ void loop(){
   if(battery_voltage < 1000 && battery_voltage > 600)digitalWrite(12, HIGH);
 
 
-  throttle = receiver_input_channel_3;                                      //We need the throttle signal as a base signal.
+  throttle = commanded_throttle_us;                                         //We need the throttle signal as a base signal.
 
   if (start == 2){                                                          //The motors are started.
     if (throttle > 1800) throttle = 1800;                                   //We need some room to keep full control at full throttle.
@@ -383,6 +409,7 @@ ISR(PCINT0_vect){
   else if(last_channel_3 == 1){                                             //Input 10 is not high and changed from 1 to 0.
     last_channel_3 = 0;                                                     //Remember current input state.
     receiver_input[3] = current_time - timer_3;                             //Channel 3 is current_time - timer_3.
+    receiver_last_throttle_edge_us = current_time;
 
   }
   //Channel 4=========================================
@@ -411,6 +438,29 @@ boolean wait_for_gyro_bytes(byte count){
     if(timeout_elapsed(micros(), wait_start_us, I2C_TIMEOUT_US)) return false;
   }
   return true;
+}
+
+void failsafe_reset(){
+  failsafe_active = false;
+}
+
+int failsafe_step(boolean signal_lost, int stick_throttle_us, boolean *disarm){
+  *disarm = false;
+  if(!failsafe_active){
+    if(!signal_lost) return stick_throttle_us;
+    failsafe_active = true;
+    failsafe_throttle_us = stick_throttle_us < FAILSAFE_MAX_START_THROTTLE_US ? stick_throttle_us : FAILSAFE_MAX_START_THROTTLE_US;
+    failsafe_loops_until_step = FAILSAFE_LOOPS_PER_STEP;
+  }
+  if(--failsafe_loops_until_step <= 0){
+    failsafe_throttle_us--;
+    failsafe_loops_until_step = FAILSAFE_LOOPS_PER_STEP;
+  }
+  if(failsafe_throttle_us <= ESC_IDLE_US){
+    failsafe_throttle_us = ESC_IDLE_US;
+    *disarm = true;
+  }
+  return failsafe_throttle_us;
 }
 
 boolean gyro_signalen(){
