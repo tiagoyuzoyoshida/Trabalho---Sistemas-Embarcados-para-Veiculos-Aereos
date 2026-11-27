@@ -445,11 +445,16 @@ void gyro_signalen(){
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 float pid_axis_step(float error, float gyro_input, float *i_mem, float *last_gyro_input,
                     float p_gain, float i_gain, float d_gain, int max_output){
-  *i_mem += i_gain * error;
-  if(*i_mem > max_output) *i_mem = max_output;
-  else if(*i_mem < -max_output) *i_mem = -max_output;
+  float i_next = *i_mem + i_gain * error;
+  if(i_next > max_output) i_next = max_output;
+  else if(i_next < -max_output) i_next = -max_output;
 
-  float output = p_gain * error + *i_mem + d_gain * (gyro_input - *last_gyro_input);
+  float output = p_gain * error + i_next + d_gain * (gyro_input - *last_gyro_input);
+
+  //Freeze the integrator while the output is saturated and the error pushes it further, so it cannot wind up.
+  boolean saturated = (output > max_output && error > 0) || (output < -max_output && error < 0);
+  if(!saturated) *i_mem = i_next;
+
   if(output > max_output) output = max_output;
   else if(output < -max_output) output = -max_output;
 
