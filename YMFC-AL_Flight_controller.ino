@@ -37,6 +37,7 @@ float pid_d_gain_yaw = 0.0;                //Gain setting for the pitch D-contro
 int pid_max_yaw = 400;                     //Maximum output of the PID-controller (+/-)
 
 boolean auto_level = true;                 //Auto level on (true) or off (false)
+const uint32_t I2C_TIMEOUT_US = 1000UL;
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //Declaring global variables
@@ -65,6 +66,7 @@ float pid_i_mem_pitch, pid_pitch_setpoint, gyro_pitch_input, pid_output_pitch, p
 float pid_i_mem_yaw, pid_yaw_setpoint, gyro_yaw_input, pid_output_yaw, pid_last_yaw_d_input;
 float angle_roll_acc, angle_pitch_acc, angle_pitch, angle_roll;
 boolean gyro_angles_set;
+boolean gyro_fault;
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //Setup routine
@@ -106,7 +108,7 @@ void setup(){
   //Let's take multiple gyro data samples so we can determine the average gyro offset (calibration).
   for (cal_int = 0; cal_int < 2000 ; cal_int ++){                           //Take 2000 readings for calibration.
     if(cal_int % 15 == 0)digitalWrite(12, !digitalRead(12));                //Change the led status to indicate calibration.
-    gyro_signalen();                                                        //Read the gyro output.
+    if(!gyro_signalen()){digitalWrite(12,HIGH); while(1)delay(10);}         //Read the gyro output.
     gyro_axis_cal[1] += gyro_axis[1];                                       //Ad roll value to gyro_roll_cal.
     gyro_axis_cal[2] += gyro_axis[2];                                       //Ad pitch value to gyro_pitch_cal.
     gyro_axis_cal[3] += gyro_axis[3];                                       //Ad yaw value to gyro_yaw_cal.
@@ -203,10 +205,15 @@ void loop(){
   }
 
 
+  if(gyro_fault){
+    start = 0;
+    digitalWrite(12, HIGH);
+  }
+
   //For starting the motors: throttle low and yaw left (step 1).
-  if(receiver_input_channel_3 < 1050 && receiver_input_channel_4 < 1050)start = 1;
+  if(receiver_input_channel_3 < 1050 && receiver_input_channel_4 < 1050 && !gyro_fault)start = 1;
   //When yaw stick is back in the center position start the motors (step 2).
-  if(start == 1 && receiver_input_channel_3 < 1050 && receiver_input_channel_4 > 1450){
+  if(start == 1 && receiver_input_channel_3 < 1050 && receiver_input_channel_4 > 1450 && !gyro_fault){
     start = 2;
 
     angle_pitch = angle_pitch_acc;                                          //Set the gyro pitch angle equal to the accelerometer pitch angle when the quadcopter is started.
@@ -326,7 +333,7 @@ void loop(){
   
   //There is always 1000us of spare time. So let's do something usefull that is very time consuming.
   //Get the current gyro and receiver data and scale it to degrees per second for the pid calculations.
-  gyro_signalen();
+  if(!gyro_signalen()) gyro_fault = true;
 
   while(PORTD >= 16){                                                       //Stay in this loop until output 4,5,6 and 7 are low.
     esc_loop_timer = micros();                                              //Read the current time.
@@ -394,7 +401,19 @@ ISR(PCINT0_vect){
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //Subroutine for reading the gyro
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-void gyro_signalen(){
+boolean timeout_elapsed(uint32_t now_us, uint32_t since_us, uint32_t timeout_us){
+  return (now_us - since_us) > timeout_us;                                  //Unsigned subtraction survives the micros() wrap.
+}
+
+boolean wait_for_gyro_bytes(byte count){
+  uint32_t wait_start_us = micros();
+  while(Wire.available() < count){
+    if(timeout_elapsed(micros(), wait_start_us, I2C_TIMEOUT_US)) return false;
+  }
+  return true;
+}
+
+boolean gyro_signalen(){
   //Read the MPU-6050
   if(eeprom_data[31] == 1){
     Wire.beginTransmission(gyro_address);                                   //Start communication with the gyro.
@@ -407,7 +426,7 @@ void gyro_signalen(){
     receiver_input_channel_3 = convert_receiver_channel(3);                 //Convert the actual receiver signals for throttle to the standard 1000 - 2000us.
     receiver_input_channel_4 = convert_receiver_channel(4);                 //Convert the actual receiver signals for yaw to the standard 1000 - 2000us.
     
-    while(Wire.available() < 14);                                           //Wait until the 14 bytes are received.
+    if(!wait_for_gyro_bytes(14)) return false;                              //Wait until the 14 bytes are received.
     acc_axis[1] = Wire.read()<<8|Wire.read();                               //Add the low and high byte to the acc_x variable.
     acc_axis[2] = Wire.read()<<8|Wire.read();                               //Add the low and high byte to the acc_y variable.
     acc_axis[3] = Wire.read()<<8|Wire.read();                               //Add the low and high byte to the acc_z variable.
@@ -435,6 +454,7 @@ void gyro_signalen(){
   if(eeprom_data[28] & 0b10000000)acc_y *= -1;                              //Invert acc_y if the MSB of EEPROM bit 28 is set.
   acc_z = acc_axis[eeprom_data[30] & 0b00000011];                           //Set acc_z to the correct axis that was stored in the EEPROM.
   if(eeprom_data[30] & 0b10000000)acc_z *= -1;                              //Invert acc_z if the MSB of EEPROM bit 30 is set.
+  return true;
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -522,7 +542,7 @@ void set_gyro_registers(){
     Wire.write(0x1B);                                                          //Start reading @ register 0x1B
     Wire.endTransmission();                                                    //End the transmission
     Wire.requestFrom(gyro_address, 1);                                         //Request 1 bytes from the gyro
-    while(Wire.available() < 1);                                               //Wait until the 6 bytes are received
+    if(!wait_for_gyro_bytes(1)){digitalWrite(12,HIGH); while(1)delay(10);}     //Wait until the byte is received
     if(Wire.read() != 0x08){                                                   //Check if the value is 0x08
       digitalWrite(12,HIGH);                                                   //Turn on the warning led
       while(1)delay(10);                                                       //Stay in this loop for ever
