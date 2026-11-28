@@ -101,8 +101,11 @@ void setup(){
   while(eeprom_data[33] != 'J' || eeprom_data[34] != 'M' || eeprom_data[35] != 'B')delay(10);
 
   //The flight controller needs the MPU-6050 with gyro and accelerometer
-  //If setup is completed without MPU-6050 stop the flight controller program  
-  if(eeprom_data[31] == 2 || eeprom_data[31] == 3)delay(10);
+  //If setup is completed without MPU-6050 stop the flight controller program
+  if(eeprom_data[31] == 2 || eeprom_data[31] == 3){
+    digitalWrite(12,HIGH);                                                  //Turn on the warning led.
+    while(1)delay(10);                                                      //Stay in this loop for ever.
+  }
 
   set_gyro_registers();                                                     //Set the specific gyro registers.
 
